@@ -1,0 +1,465 @@
+package cn.liuxingyu.liuparticles.manager;
+
+import cn.liuxingyu.liuparticles.LiuParticles;
+import cn.liuxingyu.liuparticles.config.Settings;
+import cn.liuxingyu.liuparticles.gui.GuiInventory.BorderColor;
+import cn.liuxingyu.liuparticles.particles.PPlayer;
+import cn.liuxingyu.liuparticles.particles.ParticleEffect;
+import cn.liuxingyu.liuparticles.particles.ParticleGroup;
+import cn.liuxingyu.liuparticles.particles.ParticlePair;
+import cn.liuxingyu.liuparticles.particles.data.ColorTransition;
+import cn.liuxingyu.liuparticles.particles.data.NoteColor;
+import cn.liuxingyu.liuparticles.particles.data.OrdinaryColor;
+import cn.liuxingyu.liuparticles.particles.data.TransparentColor;
+import cn.liuxingyu.liuparticles.particles.data.Vibration;
+import cn.liuxingyu.liuparticles.particles.preset.ParticleGroupPreset;
+import cn.liuxingyu.liuparticles.particles.preset.ParticleGroupPresetPage;
+import cn.liuxingyu.liuparticles.styles.ParticleStyle;
+import cn.liuxingyu.liuparticles.util.inputparser.InputParser;
+import dev.rosewood.rosegarden.RosePlugin;
+import dev.rosewood.rosegarden.config.CommentedConfigurationSection;
+import dev.rosewood.rosegarden.config.CommentedFileConfiguration;
+import dev.rosewood.rosegarden.manager.Manager;
+import dev.rosewood.rosegarden.utils.HexUtils;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import org.bukkit.Material;
+import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.configuration.file.YamlConfiguration;
+
+public class ParticleGroupPresetManager extends Manager {
+    
+    public static final String FILE_NAME = "preset_groups.yml";
+    
+    private Map<Integer, ParticleGroupPresetPage> presetGroupPages;
+
+    public ParticleGroupPresetManager(RosePlugin playerParticles) {
+        super(playerParticles);
+    }
+
+    /**
+     * Loads the preset groups from the preset_groups.yml file
+     */
+    @Override
+    public void reload() {
+        this.presetGroupPages = new HashMap<>();
+        
+        File pluginDataFolder = LiuParticles.getInstance().getDataFolder();
+        if (!pluginDataFolder.exists())
+            pluginDataFolder.mkdir();
+
+        File presetsFile = new File(pluginDataFolder, FILE_NAME);
+        
+        // Create the file if it doesn't exist
+        if (!presetsFile.exists()) {
+            try (InputStream inStream = LiuParticles.getInstance().getResource(FILE_NAME)) {
+                Files.copy(inStream, Paths.get(presetsFile.getAbsolutePath()));
+            } catch (IOException e) {
+                e.printStackTrace();
+            }
+        } else {
+            this.tryMigrateOld(presetsFile);
+        }
+
+        this.rosePlugin.getScheduler().runTaskLater(() -> this.tryParseFile(presetsFile), 3L);
+    }
+
+    private void tryParseFile(File presetsFile) {
+        // Parse groups.yml file
+        try {
+            YamlConfiguration groupsYaml = YamlConfiguration.loadConfiguration(presetsFile);
+            int pageNumber = 1;
+            for (String pageKey: groupsYaml.getKeys(false)) {
+                ConfigurationSection pageSection = groupsYaml.getConfigurationSection(pageKey);
+                String title = HexUtils.colorify(pageSection.getString("title"));
+                ConfigurationSection presetsSection = pageSection.getConfigurationSection("presets");
+                List<ParticleGroupPreset> presets = new ArrayList<>();
+                if (presetsSection != null) {
+                    for (String groupName : presetsSection.getKeys(false)) {
+                        Map<Integer, ParticlePair> particles = new HashMap<>();
+                        String displayName = "";
+                        Material guiIcon = Material.ENDER_CHEST;
+                        int guiSlot = -1;
+                        List<String> lore = new ArrayList<>();
+                        String permission = "";
+                        boolean allowPermissionOverride = false;
+                        Integer customModelData = null;
+                        ConfigurationSection groupSection = presetsSection.getConfigurationSection(groupName);
+
+                        Set<String> particleKeys = groupSection.getKeys(false);
+                        for (String stringId : particleKeys) {
+                            if (stringId.equalsIgnoreCase("display-name")) {
+                                displayName = HexUtils.colorify(groupSection.getString(stringId));
+                                continue;
+                            }
+
+                            if (stringId.equalsIgnoreCase("gui-icon")) {
+                                guiIcon = Material.matchMaterial(groupSection.getString(stringId));
+                                continue;
+                            }
+
+                            if (stringId.equalsIgnoreCase("gui-slot")) {
+                                guiSlot = groupSection.getInt(stringId);
+                                continue;
+                            }
+
+                            if (stringId.equalsIgnoreCase("lore")) {
+                                lore = groupSection.getStringList("lore");
+                                lore.replaceAll(HexUtils::colorify);
+                                continue;
+                            }
+
+                            if (stringId.equalsIgnoreCase("permission")) {
+                                permission = groupSection.getString(stringId);
+                                continue;
+                            }
+
+                            if (stringId.equalsIgnoreCase("allow-permission-override")) {
+                                allowPermissionOverride = groupSection.getBoolean(stringId);
+                                continue;
+                            }
+
+                            if (stringId.equalsIgnoreCase("custom-model-data")) {
+                                customModelData = groupSection.getInt(stringId);
+                                continue;
+                            }
+
+                            ConfigurationSection particleSection = groupSection.getConfigurationSection(stringId);
+
+                            int id = Integer.parseInt(stringId);
+                            ParticleEffect effect = new InputParser(null, new String[] { particleSection.getString("effect") }).next(ParticleEffect.class);
+                            ParticleStyle style = new InputParser(null, new String[] { particleSection.getString("style") }).next(ParticleStyle.class);
+
+                            if (effect == null) {
+                                LiuParticles.getInstance().getLogger().severe("无效的粒子类型：" + particleSection.getString("effect") + "'!");
+                                continue;
+                            }
+
+                            if (style == null) {
+                                LiuParticles.getInstance().getLogger().severe("无效的样式名称：" + particleSection.getString("style") + "'!");
+                                continue;
+                            }
+
+                            Material itemData = null;
+                            Material blockData = null;
+                            OrdinaryColor colorData = null;
+                            NoteColor noteColorData = null;
+                            ColorTransition colorTransitionData = null;
+                            Vibration vibrationData = null;
+
+                            String dataString = particleSection.getString("data");
+                            if (dataString != null && !dataString.isEmpty()) {
+                                String[] args = dataString.split(" ");
+                                InputParser inputParser = new InputParser(null, args);
+
+                                switch (effect.getDataType()) {
+                                    case COLORABLE:
+                                        if (effect == ParticleEffect.NOTE) {
+                                            noteColorData = inputParser.next(NoteColor.class);
+                                            if (noteColorData == null) {
+                                                LiuParticles.getInstance().getLogger().severe("无效的音符：" + dataString + "'!");
+                                                continue;
+                                            }
+                                        } else {
+                                            colorData = inputParser.next(OrdinaryColor.class);
+                                            if (colorData == null) {
+                                                LiuParticles.getInstance().getLogger().severe("无效的颜色：" + dataString + "'!");
+                                                continue;
+                                            }
+                                        }
+                                        break;
+                                    case COLORABLE_TRANSPARENCY:
+                                        colorData = inputParser.next(TransparentColor.class);
+                                        if (colorData == null) {
+                                            LiuParticles.getInstance().getLogger().severe("无效的透明颜色：" + dataString + "'!");
+                                            continue;
+                                        }
+                                        break;
+                                    case BLOCK:
+                                        blockData = inputParser.next(Material.class);
+                                        if (blockData == null || !blockData.isBlock()) {
+                                            LiuParticles.getInstance().getLogger().severe("无效的方块：" + dataString + "'!");
+                                            continue;
+                                        }
+                                        break;
+                                    case ITEM:
+                                        itemData = inputParser.next(Material.class);
+                                        if (itemData == null || itemData.isBlock()) {
+                                            LiuParticles.getInstance().getLogger().severe("无效的物品：" + dataString + "'!");
+                                            continue;
+                                        }
+                                        break;
+                                    case COLORABLE_TRANSITION:
+                                        colorTransitionData = inputParser.next(ColorTransition.class);
+                                        if (colorTransitionData == null) {
+                                            LiuParticles.getInstance().getLogger().severe("无效的渐变颜色：" + dataString + "'!");
+                                            return;
+                                        }
+                                        break;
+                                    case VIBRATION:
+                                        vibrationData = inputParser.next(Vibration.class);
+                                        if (vibrationData == null) {
+                                            LiuParticles.getInstance().getLogger().severe("无效的振动数据：" + dataString + "'!");
+                                            return;
+                                        }
+                                        break;
+                                }
+                            }
+
+                            particles.put(id, new ParticlePair(null, id, effect, style, itemData, blockData, colorData, noteColorData, colorTransitionData, vibrationData));
+                        }
+
+                        presets.add(new ParticleGroupPreset(displayName, guiIcon, guiSlot, lore, permission, allowPermissionOverride, new ParticleGroup(groupName, particles), customModelData));
+                    }
+                }
+
+                Map<Integer, BorderColor> extra = new HashMap<>();
+                ConfigurationSection extraSection = pageSection.getConfigurationSection("extra");
+                if (extraSection != null) {
+                    for (String slots : extraSection.getKeys(false)) {
+                        BorderColor borderColor = BorderColor.valueOf(extraSection.getString(slots));
+                        try {
+                            if (slots.contains("-")) {
+                                String[] split = slots.split("-");
+                                int start = Integer.parseInt(split[0]);
+                                int end = Integer.parseInt(split[1]);
+                                for (int i = start; i <= end; i++)
+                                    extra.put(i, borderColor);
+                            } else {
+                                extra.put(Integer.parseInt(slots), borderColor);
+                            }
+                        } catch (NumberFormatException ignored) { }
+                    }
+                }
+
+                this.presetGroupPages.put(pageNumber++, new ParticleGroupPresetPage(title, presets, extra));
+            }
+        } catch (Exception ex) {
+            ex.printStackTrace();
+            this.rosePlugin.getLogger().severe("解析 preset_groups.yml 预设粒子组时发生错误。");
+        }
+    }
+
+    @Override
+    public void disable() {
+
+    }
+
+    /**
+     * Gets a map of page numbers to preset pages for a PPlayer
+     *
+     * @param pplayer The PPlayer
+     * @return a Map of page numbers to preset pages for a PPlayer
+     */
+    public Map<Integer, ParticleGroupPresetPage> getPresetGroupPages(PPlayer pplayer) {
+        // Hide pages the player doesn't have access to anything for
+        Map<Integer, ParticleGroupPresetPage> presetGroupPages = new HashMap<>();
+
+        List<Integer> pageNumbers = this.presetGroupPages.keySet().stream().sorted().collect(Collectors.toList());
+        int pageNumber = 1;
+        for (int key : pageNumbers) {
+            ParticleGroupPresetPage page = this.presetGroupPages.get(key);
+            if (page.getPresets().stream().noneMatch(x -> x.canPlayerUse(pplayer)))
+                continue;
+
+            presetGroupPages.put(pageNumber++, page);
+        }
+
+        // Use a default page
+        if (presetGroupPages.isEmpty()) {
+            LocaleManager localeManager = this.rosePlugin.getManager(LocaleManager.class);
+            Map<Integer, BorderColor> extraBorder = new HashMap<>();
+            BorderColor borderColor = BorderColor.getOrDefault(Settings.GUI_GLASS_COLORS_LOAD_PRESET_GROUPS.get(), BorderColor.GREEN);
+            IntStream.range(0, 9).forEach(x -> extraBorder.put(x, borderColor));
+            IntStream.range(45, 54).forEach(x -> extraBorder.put(x, borderColor));
+            Arrays.asList(9, 18, 27, 36, 17, 26, 35, 44).forEach(x -> extraBorder.put(x, borderColor));
+            presetGroupPages.put(1, new ParticleGroupPresetPage(localeManager.getLocaleMessage("gui-load-a-preset-group"), Collections.emptyList(), extraBorder));
+        }
+
+        return Collections.unmodifiableMap(presetGroupPages);
+    }
+
+    /**
+     * Gets the max page number for preset groups for a PPlayer
+     *
+     * @param pplayer The PPlayer
+     * @return the max page number for the preset groups for a PPlayer
+     */
+    public int getMaxPageNumber(PPlayer pplayer) {
+        return this.getPresetGroupPages(pplayer).keySet().stream()
+                .mapToInt(Integer::intValue)
+                .max()
+                .orElse(1);
+    }
+    
+    /**
+     * Gets all the preset ParticleGroups that a player can use
+     * 
+     * @param player The PPlayer
+     * @return a List of preset ParticleGroups the player can use
+     */
+    public List<ParticleGroupPreset> getPresetGroupsForPlayer(PPlayer player) {
+        return this.getAllPresets().stream()
+                .filter(x -> x.canPlayerUse(player))
+                .sorted(Comparator.comparing(ParticleGroupPreset::getDisplayName))
+                .collect(Collectors.toList());
+    }
+    
+    /**
+     * Gets a preset ParticleGroup by its name
+     * 
+     * @param groupName The ParticleGroup name
+     * @return The preset ParticleGroup if it exists, otherwise null 
+     */
+    public ParticleGroupPreset getPresetGroup(String groupName) {
+        return this.getAllPresets().stream()
+                .filter(x -> x.getGroup().getName().equalsIgnoreCase(groupName))
+                .findFirst()
+                .orElse(null);
+    }
+
+    /**
+     * @return a list of all preset groups
+     */
+    private List<ParticleGroupPreset> getAllPresets() {
+        List<ParticleGroupPreset> allPresets = new ArrayList<>();
+        for (ParticleGroupPresetPage page : this.presetGroupPages.values())
+            allPresets.addAll(page.getPresets());
+        return allPresets;
+    }
+
+    private void tryMigrateOld(File presetsFile) {
+        CommentedFileConfiguration presetsConfig = CommentedFileConfiguration.loadConfiguration(presetsFile);
+
+        // Check all keys to see if we have any that match both "presets" and "extra", that should be good enough
+        boolean title = false;
+        boolean extras = false;
+        boolean presets = false;
+        for (String key : presetsConfig.getKeys(true)) {
+            if (!title && key.contains("title"))
+                title = true;
+            if (!extras && key.contains("extra"))
+                extras = true;
+            if (!presets && key.contains("presets"))
+                presets = true;
+        }
+
+        if (title && extras && presets)
+            return;
+
+        // Convert existing preset_groups.yml into the new format
+        List<PresetData> existingPresets = new ArrayList<>();
+        for (String groupName : presetsConfig.getKeys(false)) {
+            CommentedConfigurationSection groupSection = presetsConfig.getConfigurationSection(groupName);
+            String displayName = groupSection.getString("display-name");
+            String guiIcon = groupSection.getString("gui-icon");
+            String permission = groupSection.getString("permission");
+            boolean allowPermissionOverride = groupSection.getBoolean("allow-permission-override");
+            List<ParticleData> particleData = new ArrayList<>();
+            for (String key : groupSection.getKeys(false)) {
+                try {
+                    int id = Integer.parseInt(key);
+                    CommentedConfigurationSection particleGroup = groupSection.getConfigurationSection(key);
+                    String effect = particleGroup.getString("effect");
+                    String style = particleGroup.getString("style");
+                    String data = particleGroup.getString("data");
+                    particleData.add(new ParticleData(id, effect, style, data));
+                } catch (NumberFormatException ignored) { }
+            }
+            existingPresets.add(new PresetData(groupName, displayName, guiIcon, permission, allowPermissionOverride, particleData));
+        }
+
+        // Rename existing file to something else since we're going to remove it
+        this.rosePlugin.getLogger().warning("正在迁移旧格式的预设粒子组，将保留原文件备份。");
+        presetsFile.renameTo(new File(presetsFile.getParentFile(), "preset_groups.yml-" + System.currentTimeMillis() + ".old"));
+
+        // Copy over the new file
+        try (InputStream inStream = LiuParticles.getInstance().getResource(ParticleGroupPresetManager.FILE_NAME)) {
+            Files.copy(inStream, Paths.get(presetsFile.getAbsolutePath()));
+        } catch (IOException e) {
+            e.printStackTrace();
+        }
+
+        // Reload the config
+        presetsConfig = CommentedFileConfiguration.loadConfiguration(presetsFile);
+
+        // Delete everything in the presets section
+        presetsConfig.set("page1.presets", null);
+
+        // Recreate presets section
+        CommentedConfigurationSection presetsSection = presetsConfig.createSection("page1.presets");
+
+        // Fill the data back in
+        int slot = 10;
+        int nextWrap = 17;
+        int maxSlot = 43;
+
+        for (PresetData presetData : existingPresets) {
+            CommentedConfigurationSection presetSection = presetsSection.createSection(presetData.groupName);
+            presetSection.set("display-name", presetData.displayName);
+            presetSection.set("gui-icon", presetData.guiIcon);
+            presetSection.set("gui-slot", slot);
+            presetSection.set("permission", presetData.permission);
+            presetSection.set("allow-permission-override", presetData.allowPermissionOverride);
+
+            for (ParticleData particleData : presetData.particleData) {
+                CommentedConfigurationSection particleSection = presetSection.createSection(String.valueOf(particleData.id));
+                particleSection.set("effect", particleData.effect);
+                particleSection.set("style", particleData.style);
+                particleSection.set("data", particleData.data);
+            }
+
+            slot++;
+            if (slot == nextWrap) { // Loop around border
+                nextWrap += 9;
+                slot += 2;
+            }
+            // Overflowed the available space
+            if (slot > maxSlot)
+                slot = maxSlot;
+        }
+
+        presetsConfig.save(presetsFile);
+    }
+
+    private static class PresetData {
+        private final String groupName, displayName, guiIcon, permission;
+        private final boolean allowPermissionOverride;
+        private final List<ParticleData> particleData;
+
+        private PresetData(String groupName, String displayName, String guiIcon, String permission, boolean allowPermissionOverride, List<ParticleData> particleData) {
+            this.groupName = groupName;
+            this.displayName = displayName;
+            this.guiIcon = guiIcon;
+            this.permission = permission;
+            this.allowPermissionOverride = allowPermissionOverride;
+            this.particleData = particleData;
+        }
+    }
+
+    private static class ParticleData {
+        private final int id;
+        private final String effect, style, data;
+
+        private ParticleData(int id, String effect, String style, String data) {
+            this.id = id;
+            this.effect = effect;
+            this.style = style;
+            this.data = data;
+        }
+    }
+
+}

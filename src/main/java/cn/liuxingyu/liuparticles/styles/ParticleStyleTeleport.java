@@ -1,0 +1,107 @@
+package cn.liuxingyu.liuparticles.styles;
+
+import cn.liuxingyu.liuparticles.LiuParticles;
+import cn.liuxingyu.liuparticles.manager.DataManager;
+import cn.liuxingyu.liuparticles.manager.ParticleManager;
+import cn.liuxingyu.liuparticles.particles.PParticle;
+import cn.liuxingyu.liuparticles.particles.PPlayer;
+import cn.liuxingyu.liuparticles.particles.ParticlePair;
+import dev.rosewood.rosegarden.config.CommentedFileConfiguration;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import org.bukkit.Location;
+import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.Listener;
+import org.bukkit.event.player.PlayerTeleportEvent;
+import org.bukkit.event.player.PlayerTeleportEvent.TeleportCause;
+
+public class ParticleStyleTeleport extends ConfiguredParticleStyle implements Listener {
+
+    private boolean before;
+    private boolean after;
+
+    private double amount;
+    private double spread;
+    private double speed;
+
+    protected ParticleStyleTeleport() {
+        super("teleport", false, false, 0);
+    }
+
+    @Override
+    public List<PParticle> getParticles(ParticlePair particle, Location location) {
+        List<PParticle> particles = new ArrayList<>();
+
+        for (int i = 0; i < this.amount; i++)
+            particles.add(PParticle.builder(location).offsets(this.spread, this.spread, this.spread).speed(this.speed).build());
+
+        return particles;
+    }
+
+    @Override
+    public void updateTimers() {
+
+    }
+
+    @Override
+    protected List<String> getGuiIconMaterialNames() {
+        return Collections.singletonList("ENDER_PEARL");
+    }
+
+    @Override
+    public boolean hasLongRangeVisibility() {
+        return true;
+    }
+
+    @Override
+    protected void setDefaultSettings(CommentedFileConfiguration config) {
+        this.setIfNotExists("before", true, "传送前是否在原位置生成粒子");
+        this.setIfNotExists("after", true, "传送后是否在目标位置生成粒子");
+        this.setIfNotExists("amount", 25, "生成的粒子数量");
+        this.setIfNotExists("spread", 0.5, "粒子的扩散范围");
+        this.setIfNotExists("speed", 0.05, "粒子支持速度时使用的速度值");
+    }
+
+    @Override
+    protected void loadSettings(CommentedFileConfiguration config) {
+        this.before = config.getBoolean("before");
+        this.after = config.getBoolean("after");
+        this.amount = config.getDouble("amount");
+        this.spread = config.getDouble("spread");
+        this.speed = config.getDouble("speed");
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onPlayerTeleport(PlayerTeleportEvent event) {
+        TeleportCause cause = event.getCause();
+        if (cause == TeleportCause.UNKNOWN)
+            return;
+
+        ParticleManager particleManager = LiuParticles.getInstance().getManager(ParticleManager.class);
+
+        Player player = event.getPlayer();
+        PPlayer pplayer = LiuParticles.getInstance().getManager(DataManager.class).getPPlayer(player.getUniqueId());
+        if (pplayer == null)
+            return;
+
+        for (ParticlePair particle : pplayer.getActiveParticlesForStyle(DefaultStyles.TELEPORT)) {
+            if (this.before) {
+                Location loc1 = player.getLocation();
+                loc1.setY(loc1.getY() + 1);
+                particleManager.displayParticles(pplayer, player.getWorld(), particle, DefaultStyles.TELEPORT.getParticles(particle, loc1), false);
+            }
+
+            if (this.after) {
+                LiuParticles.getInstance().getScheduler().runTaskLater(() -> {
+                    Location loc2 = player.getLocation();
+                    loc2.setY(loc2.getY() + 1);
+                    particleManager.displayParticles(pplayer, player.getWorld(), particle, DefaultStyles.TELEPORT.getParticles(particle, loc2), false);
+                }, 1);
+            }
+        }
+    }
+
+}

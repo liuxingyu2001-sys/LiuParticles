@@ -2,12 +2,11 @@ import org.apache.tools.ant.filters.ReplaceTokens
 
 plugins {
     id 'com.gradleup.shadow' version '9.2.2'
-    id 'maven-publish'
     id 'java-library'
 }
 
-group = 'dev.esophose'
-version = '8.13'
+group = 'cn.liuxingyu'
+version = '8.13.1'
 
 java {
     targetCompatibility = JavaVersion.VERSION_1_8
@@ -36,19 +35,26 @@ repositories {
 }
 
 dependencies {
-    compileOnly 'io.papermc.paper:paper-api:26.2.build.+'
+    compileOnly 'io.papermc.paper:paper-api:26.2.build.124-stable'
     compileOnly 'org.jetbrains:annotations:24.0.1'
     compileOnly 'me.clip:placeholderapi:2.12.2'
     api 'org.codemc.worldguardwrapper:worldguardwrapper:1.2.1-SNAPSHOT'
     api 'dev.rosewood:rosegarden:1.5.7'
+    testImplementation 'io.papermc.paper:paper-api:26.2.build.124-stable'
+    testImplementation 'junit:junit:4.13.2'
+}
+
+test {
+    useJUnit()
 }
 
 shadowJar {
     archiveClassifier.set('')
+    from('LICENSE') { into 'META-INF' }
     minimize()
 
-    relocate('dev.rosewood.rosegarden', 'dev.esophose.playerparticles.libs.rosegarden')
-    relocate('org.codemc.worldguardwrapper', 'dev.esophose.playerparticles.libs.worldguardwrapper')
+    relocate('dev.rosewood.rosegarden', 'cn.liuxingyu.liuparticles.libs.rosegarden')
+    relocate('org.codemc.worldguardwrapper', 'cn.liuxingyu.liuparticles.libs.worldguardwrapper')
 }
 
 processResources {
@@ -56,32 +62,6 @@ processResources {
         include '**/*.yml'
         filter ReplaceTokens, tokens: ["version": project.property("version")]
         duplicatesStrategy = DuplicatesStrategy.INCLUDE
-    }
-}
-
-publishing {
-    publications {
-        shadow(MavenPublication) { publication ->
-            from components.shadow
-            artifactId = 'playerparticles'
-            pom {
-                name = 'playerparticles'
-            }
-        }
-    }
-    repositories {
-        if (project.hasProperty('mavenUser') && project.hasProperty('mavenPassword')) {
-            maven {
-                credentials {
-                    username = project.mavenUser
-                    password = project.mavenPassword
-                }
-
-                def releasesRepoUrl = 'https://repo.rosewooddev.io/repository/public-releases/'
-                def snapshotsRepoUrl = 'https://repo.rosewooddev.io/repository/public-snapshots/'
-                url = version.endsWith('SNAPSHOT') ? snapshotsRepoUrl : releasesRepoUrl
-            }
-        }
     }
 }
 
@@ -93,4 +73,3 @@ javadoc {
 }
 
 build.dependsOn shadowJar
-generateMetadataFileForShadowPublication.dependsOn jar

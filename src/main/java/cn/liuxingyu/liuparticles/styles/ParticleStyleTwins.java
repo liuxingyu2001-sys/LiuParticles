@@ -1,0 +1,81 @@
+package cn.liuxingyu.liuparticles.styles;
+
+import dev.rosewood.rosegarden.config.CommentedFileConfiguration;
+import cn.liuxingyu.liuparticles.particles.PParticle;
+import cn.liuxingyu.liuparticles.particles.ParticlePair;
+import cn.liuxingyu.liuparticles.util.MathL;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import org.bukkit.Location;
+
+public class ParticleStyleTwins extends ConfiguredParticleStyle {
+
+    private int stepX = 0;
+    private int stepY = 0;
+    private boolean reverse = false;
+
+    private int orbs = 2;
+    private double radius = 1;
+    private int numSteps = 60;
+    private int maxStepY = 30;
+
+    protected ParticleStyleTwins() {
+        super("twins", true, true, 0);
+    }
+
+    @Override
+    public List<PParticle> getParticles(ParticlePair particle, Location location) {
+        List<PParticle> particles = new ArrayList<>();
+        for (int i = 0; i < this.orbs; i++) {
+            double slice = Math.PI * 2 / this.numSteps;
+            double orbSlice = Math.PI * 2 / this.orbs;
+
+            double dx = -MathL.cos(slice * this.stepX + orbSlice * i) * this.radius;
+            double dy = (this.stepY / (double) this.maxStepY);
+            double dz = -MathL.sin(slice * this.stepX + orbSlice * i) * this.radius;
+            particles.add(PParticle.point(location.clone().add(dx, dy, dz)));
+        }
+        return particles;
+    }
+
+    @Override
+    public void updateTimers() {
+        this.stepX++;
+        if (this.stepX > this.numSteps) {
+            this.stepX = 0;
+        }
+
+        if (this.reverse) {
+            this.stepY++;
+            if (this.stepY > this.maxStepY)
+                this.reverse = false;
+        } else {
+            this.stepY--;
+            if (this.stepY < -this.maxStepY)
+                this.reverse = true;
+        }
+    }
+
+    @Override
+    protected List<String> getGuiIconMaterialNames() {
+        return Arrays.asList("OAK_FENCE", "FENCE");
+    }
+
+    @Override
+    protected void setDefaultSettings(CommentedFileConfiguration config) {
+        this.setIfNotExists("orbs", 2, "生成的粒子光球数量");
+        this.setIfNotExists("radius", 1.0, "粒子生成半径");
+        this.setIfNotExists("horizontal-steps", 60, "完成一次水平旋转的粒子数量");
+        this.setIfNotExists("vertical-steps", 30, "完成一次上下移动的粒子数量");
+    }
+
+    @Override
+    protected void loadSettings(CommentedFileConfiguration config) {
+        this.orbs = config.getInt("orbs");
+        this.radius = config.getDouble("radius");
+        this.numSteps = config.getInt("horizontal-steps");
+        this.maxStepY = config.getInt("vertical-steps");
+    }
+
+}

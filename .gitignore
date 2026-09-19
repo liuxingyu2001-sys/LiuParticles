@@ -8,3 +8,6 @@ target/
 /docs/
 /images/
 /LocaleTransformer
+
+__pycache__/
+*.pyc

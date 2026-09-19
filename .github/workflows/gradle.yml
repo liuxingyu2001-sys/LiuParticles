@@ -1,17 +1,19 @@
-name: Java CI
+name: 流光粒子构建验证
 
-on: [push]
+on: [push, pull_request]
 
 jobs:
   build:
-
     runs-on: ubuntu-latest
-
     steps:
-    - uses: actions/checkout@v1
-    - name: Set up JDK 1.8
-      uses: actions/setup-java@v1
-      with:
-        java-version: 1.8
-    - name: Build with Gradle
-      run: ./gradlew build
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: 编译与 Java 回归测试
+        run: ./gradlew build
+      - name: 发行包与迁移验证
+        run: |
+          python3 tools/verify-release.py build/libs/LiuParticles-8.13.1.jar
+          python3 -m unittest discover -s tools/tests -v
