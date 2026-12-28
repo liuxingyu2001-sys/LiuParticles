@@ -42,6 +42,7 @@ dependencies {
     api 'dev.rosewood:rosegarden:1.5.7'
     testImplementation 'io.papermc.paper:paper-api:26.2.build.124-stable'
     testImplementation 'junit:junit:4.13.2'
+    testRuntimeOnly 'org.xerial:sqlite-jdbc:3.49.1.0'
 }
 
 test {

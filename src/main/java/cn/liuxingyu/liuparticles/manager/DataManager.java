@@ -22,6 +22,7 @@ import cn.liuxingyu.liuparticles.styles.ParticleStyle;
 import cn.liuxingyu.liuparticles.util.ParticleUtils;
 import dev.rosewood.rosegarden.RosePlugin;
 import dev.rosewood.rosegarden.database.DataMigration;
+import dev.rosewood.rosegarden.database.DatabaseConnector;
 import dev.rosewood.rosegarden.database.SQLiteConnector;
 import dev.rosewood.rosegarden.manager.AbstractDataManager;
 import java.sql.PreparedStatement;
@@ -48,6 +49,28 @@ import org.bukkit.entity.Player;
  * rather than directly on the PPlayer object
  */
 public class DataManager extends AbstractDataManager {
+
+    private final GroupWriteQueue groupWrites = new GroupWriteQueue(this::async,
+            failure -> this.rosePlugin.getLogger().log(java.util.logging.Level.SEVERE, "粒子组写入失败", failure));
+    private final Object sqliteLock = new Object();
+
+    private void connect(DatabaseConnector.ConnectionCallback action) {
+        DatabaseConnector connector = this.databaseConnector;
+        if (connector instanceof SQLiteConnector) {
+            // RoseGarden shares one SQLite connection, including transaction state, across callbacks.
+            synchronized (this.sqliteLock) {
+                connector.connect(action);
+            }
+        } else {
+            connector.connect(action);
+        }
+    }
+
+    @Override
+    public void disable() {
+        this.groupWrites.drain();
+        super.disable();
+    }
 
     @Override
     public String getTablePrefix() {
@@ -114,7 +137,7 @@ public class DataManager extends AbstractDataManager {
             Map<String, ParticleGroup> groups = new ConcurrentHashMap<>();
             Map<Integer, FixedParticleEffect> fixedParticles = new ConcurrentHashMap<>();
 
-            this.databaseConnector.connect((connection) -> {
+            this.connect((connection) -> {
                 // Load settings
                 boolean particlesHidden = false;
                 boolean particlesHiddenSelf = false;
@@ -299,7 +322,7 @@ public class DataManager extends AbstractDataManager {
      * Loads all PPlayers from the database that own FixedParticleEffects
      */
     public void loadFixedEffects() {
-        this.async(() -> this.databaseConnector.connect((connection) -> {
+        this.async(() -> this.connect((connection) -> {
             String query = "SELECT DISTINCT owner_uuid FROM " + this.getTablePrefix() + "fixed";
             List<UUID> uuids = new ArrayList<>();
             try (PreparedStatement statement = connection.prepareStatement(query)) {
@@ -321,7 +344,7 @@ public class DataManager extends AbstractDataManager {
      * @param particlesHidden True if the particles should be hidden, otherwise False
      */
     public void updateSettingParticlesHidden(UUID playerUUID, boolean particlesHidden) {
-        this.async(() -> this.databaseConnector.connect((connection) -> {
+        this.async(() -> this.connect((connection) -> {
             String updateQuery = "UPDATE " + this.getTablePrefix() + "settings SET particles_hidden = ? WHERE player_uuid = ?";
             try (PreparedStatement updateStatement = connection.prepareStatement(updateQuery)) {
                 updateStatement.setBoolean(1, particlesHidden);
@@ -339,7 +362,7 @@ public class DataManager extends AbstractDataManager {
      * @param particlesHidden True if the particles should be hidden, otherwise False
      */
     public void updateSettingParticlesHiddenSelf(UUID playerUUID, boolean particlesHidden) {
-        this.async(() -> this.databaseConnector.connect((connection) -> {
+        this.async(() -> this.connect((connection) -> {
             String updateQuery = "UPDATE " + this.getTablePrefix() + "settings SET particles_hidden_self = ? WHERE player_uuid = ?";
             try (PreparedStatement updateStatement = connection.prepareStatement(updateQuery)) {
                 updateStatement.setBoolean(1, particlesHidden);
@@ -357,114 +380,28 @@ public class DataManager extends AbstractDataManager {
      * @param group The group to create/update
      */
     public void saveParticleGroup(UUID playerUUID, ParticleGroup group) {
-        if (group.getParticles().isEmpty() && !group.getName().equals(ParticleGroup.DEFAULT_NAME)) {
-            this.removeParticleGroup(playerUUID, group.getName());
+        String name = group.getName();
+        List<ParticleGroupStore.Row> snapshot = new ArrayList<>();
+        for (ParticlePair particle : group.getParticles().values()) {
+            OrdinaryColor color = particle.getColor();
+            OrdinaryColor end = particle.getColorTransition().getEndColor();
+            int alpha = color instanceof TransparentColor ? ((TransparentColor) color).getAlpha() : 255;
+            snapshot.add(new ParticleGroupStore.Row(particle.getId(), particle.getEffect().getInternalName(),
+                    particle.getStyle().getInternalName(), particle.getItemMaterial().name(), particle.getBlockMaterial().name(),
+                    particle.getNoteColor().getNote(), color.getRed(), color.getGreen(), color.getBlue(), alpha,
+                    end.getRed(), end.getGreen(), end.getBlue(), particle.getVibration().getDuration()));
+        }
+        if (snapshot.isEmpty() && !ParticleGroup.DEFAULT_NAME.equals(name)) {
+            this.removeParticleGroup(playerUUID, name);
             return;
         }
-
-        this.async(() -> this.databaseConnector.connect((connection) -> {
-            String groupUUID;
-            boolean existingGroup;
-
-            String groupUUIDQuery = "SELECT uuid FROM " + this.getTablePrefix() + "group WHERE owner_uuid = ? AND name = ?";
-            try (PreparedStatement statement = connection.prepareStatement(groupUUIDQuery)) {
-                statement.setString(1, playerUUID.toString());
-                statement.setString(2, group.getName());
-
-                ResultSet result = statement.executeQuery();
-                if (result.next()) { // Clear out particles from existing group
-                    groupUUID = result.getString("uuid");
-                    existingGroup = true;
-                } else { // Create new group
-                    groupUUID = UUID.randomUUID().toString();
-                    existingGroup = false;
-                }
-            }
-
-            if (existingGroup) {
-                String particlesDeleteQuery = "DELETE FROM " + this.getTablePrefix() + "particle WHERE group_uuid = ?";
-                try (PreparedStatement particlesDeleteStatement = connection.prepareStatement(particlesDeleteQuery)) {
-                    particlesDeleteStatement.setString(1, groupUUID);
-                    particlesDeleteStatement.executeUpdate();
-                }
-            } else {
-                String groupCreateQuery = "INSERT INTO " + this.getTablePrefix() + "group (uuid, owner_uuid, name) VALUES (?, ?, ?)";
-                try (PreparedStatement groupCreateStatement = connection.prepareStatement(groupCreateQuery)) {
-                    groupCreateStatement.setString(1, groupUUID);
-                    groupCreateStatement.setString(2, playerUUID.toString());
-                    groupCreateStatement.setString(3, group.getName());
-                    groupCreateStatement.executeUpdate();
-                }
-            }
-
-            // Fill group with new particles
-            String createParticlesQuery = "INSERT INTO " + this.getTablePrefix() + "particle (uuid, group_uuid, id, effect, style, item_material, block_material, note, r, g, b, a, r_end, g_end, b_end, duration) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
-            try (PreparedStatement particlesStatement = connection.prepareStatement(createParticlesQuery)) {
-                for (ParticlePair particle : group.getParticles().values()) {
-                    particlesStatement.setString(1, UUID.randomUUID().toString());
-                    particlesStatement.setString(2, groupUUID);
-                    particlesStatement.setInt(3, particle.getId());
-                    particlesStatement.setString(4, particle.getEffect().getInternalName());
-                    particlesStatement.setString(5, particle.getStyle().getInternalName());
-                    particlesStatement.setString(6, particle.getItemMaterial().name());
-                    particlesStatement.setString(7, particle.getBlockMaterial().name());
-                    particlesStatement.setInt(8, particle.getNoteColor().getNote());
-                    particlesStatement.setInt(9, particle.getColor().getRed());
-                    particlesStatement.setInt(10, particle.getColor().getGreen());
-                    particlesStatement.setInt(11, particle.getColor().getBlue());
-                    ParticleColor color = particle.getColor();
-                    int alpha = color instanceof TransparentColor ? ((TransparentColor) color).getAlpha() : 255;
-                    particlesStatement.setInt(12, alpha);
-                    particlesStatement.setInt(13, particle.getColorTransition().getEndColor().getRed());
-                    particlesStatement.setInt(14, particle.getColorTransition().getEndColor().getGreen());
-                    particlesStatement.setInt(15, particle.getColorTransition().getEndColor().getBlue());
-                    particlesStatement.setInt(16, particle.getVibration().getDuration());
-                    particlesStatement.addBatch();
-                }
-
-                particlesStatement.executeBatch();
-            }
-        }));
+        this.groupWrites.submit(() -> this.connect(connection ->
+                ParticleGroupStore.replace(connection, this.getTablePrefix(), playerUUID, name, snapshot)));
     }
 
-    /**
-     * Removes a ParticleGroup
-     *
-     * @param playerUUID The owner of the group
-     * @param groupName The group to remove
-     */
     public void removeParticleGroup(UUID playerUUID, String groupName) {
-        this.async(() -> this.databaseConnector.connect((connection) -> {
-            String groupQuery = "SELECT * FROM " + this.getTablePrefix() + "group WHERE owner_uuid = ? AND name = ?";
-            String particleDeleteQuery = "DELETE FROM " + this.getTablePrefix() + "particle WHERE group_uuid = ?";
-            String groupDeleteQuery = "DELETE FROM " + this.getTablePrefix() + "group WHERE uuid = ?";
-
-            // Execute group uuid query
-            String groupUUID = null;
-            try (PreparedStatement statement = connection.prepareStatement(groupQuery)) {
-                statement.setString(1, playerUUID.toString());
-                statement.setString(2, groupName);
-
-                ResultSet result = statement.executeQuery();
-                if (result.next()) {
-                    groupUUID = result.getString("uuid");
-                }
-            }
-
-            // Execute particle delete update
-            try (PreparedStatement statement = connection.prepareStatement(particleDeleteQuery)) {
-                statement.setString(1, groupUUID);
-
-                statement.executeUpdate();
-            }
-
-            // Execute group delete update
-            try (PreparedStatement statement = connection.prepareStatement(groupDeleteQuery)) {
-                statement.setString(1, groupUUID);
-
-                statement.executeUpdate();
-            }
-        }));
+        this.groupWrites.submit(() -> this.connect(connection ->
+                ParticleGroupStore.replace(connection, this.getTablePrefix(), playerUUID, groupName, null)));
     }
 
     /**
@@ -475,16 +412,14 @@ public class DataManager extends AbstractDataManager {
      * @param callback The callback to execute when finished
      */
     public void resetActiveParticleGroup(String playerName, Consumer<Boolean> callback) {
-        this.async(() -> this.databaseConnector.connect((connection) -> {
+        this.groupWrites.submit(() -> {
             OfflinePlayer offlinePlayer = Bukkit.getOfflinePlayer(playerName);
-
-            String query = "DELETE FROM " + this.getTablePrefix() + "particle WHERE group_uuid IN (SELECT uuid FROM " + this.getTablePrefix() + "group WHERE owner_uuid = ? AND name = ?)";
-            try (PreparedStatement statement = connection.prepareStatement(query)) {
-                statement.setString(1, offlinePlayer.getUniqueId().toString());
-                statement.setString(2, ParticleGroup.DEFAULT_NAME);
-                callback.accept(statement.execute());
-            }
-        }));
+            this.connect(connection -> {
+                boolean removed = ParticleGroupStore.clearParticles(connection, this.getTablePrefix(),
+                        offlinePlayer.getUniqueId(), ParticleGroup.DEFAULT_NAME);
+                this.sync(() -> callback.accept(removed));
+            });
+        });
     }
 
     /**
@@ -494,7 +429,7 @@ public class DataManager extends AbstractDataManager {
      * @param fixedEffect The fixed effect to save
      */
     public void saveFixedEffect(FixedParticleEffect fixedEffect) {
-        this.async(() -> this.databaseConnector.connect((connection) -> {
+        this.async(() -> this.connect((connection) -> {
             String particleUUID = UUID.randomUUID().toString();
 
             String particleQuery = "INSERT INTO " + this.getTablePrefix() + "particle (uuid, id, effect, style, item_material, block_material, note, r, g, b, a, r_end, g_end, b_end, duration) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
@@ -542,7 +477,7 @@ public class DataManager extends AbstractDataManager {
      * @param fixedEffect The fixed effect to update
      */
     public void updateFixedEffect(FixedParticleEffect fixedEffect) {
-        this.async(() -> this.databaseConnector.connect((connection) -> {
+        this.async(() -> this.connect((connection) -> {
             // Update fixed effect
             String fixedEffectQuery = "UPDATE " + this.getTablePrefix() + "fixed SET world = ?, xPos = ?, yPos = ?, zPos = ?, yaw = ?, pitch = ? WHERE owner_uuid = ? AND id = ?";
             try (PreparedStatement statement = connection.prepareStatement(fixedEffectQuery)) {
@@ -591,7 +526,7 @@ public class DataManager extends AbstractDataManager {
      * @param id The id of the effect to remove
      */
     public void removeFixedEffect(UUID playerUUID, int id) {
-        this.async(() -> this.databaseConnector.connect((connection) -> {
+        this.async(() -> this.connect((connection) -> {
             String particleUUID = null;
 
             String particleUUIDQuery = "SELECT particle_uuid FROM " + this.getTablePrefix() + "fixed WHERE owner_uuid = ? AND id = ?";

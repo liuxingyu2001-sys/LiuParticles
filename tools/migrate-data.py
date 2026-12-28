@@ -5,6 +5,7 @@ import re
 import shutil
 import sqlite3
 import tempfile
+from contextlib import closing
 from pathlib import Path
 
 
@@ -26,11 +27,9 @@ def migrate(source, target):
         # 使用 SQLite 备份接口，连同已提交的 WAL 数据一起复制。
         database = source / "playerparticles.db"
         if database.exists():
-            with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as old:
-                with sqlite3.connect(staging / "liuparticles.db") as new:
+            with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as old:
+                with closing(sqlite3.connect(staging / "liuparticles.db")) as new:
                     old.backup(new)
-            old.close()
-            new.close()
         shutil.copytree(resources / "locale", staging / "locale")
         config = staging / "config.yml"
         text = config.read_text(encoding="utf-8")

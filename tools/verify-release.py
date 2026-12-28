@@ -16,7 +16,7 @@ def verify(jar):
         assert "cn/liuxingyu/liuparticles/LiuParticles.class" in names
         assert "META-INF/LICENSE" in names, "缺少原授权文件"
         plugin = archive.read("plugin.yml").decode()
-        assert re.search(r"^name: LiuParticles$", plugin, re.M)
+        assert "name: LiuParticles" in plugin.splitlines()
         assert "provides:" not in plugin and "@version@" not in plugin
         chinese = archive.read("locale/zh_CN.yml")
         assert chinese == archive.read("locale/en_US.yml"), "默认回退语言不是中文"
@@ -26,10 +26,10 @@ def verify(jar):
         translations = dict(line.split("=", 1) for line in properties.splitlines()
                             if line and not line.startswith("#"))
         source = root / "src/main/java/cn/liuxingyu/liuparticles"
-        effects = re.findall(r"^    ([A-Z][A-Z_]+)\(", (source / "particles/ParticleEffect.java").read_text(), re.M)
+        effects = re.findall(r"^    ([A-Z][A-Z_]+)\(", (source / "particles/ParticleEffect.java").read_text(encoding="utf-8"), re.M)
         styles = []
         for file in (source / "styles").glob("ParticleStyle*.java"):
-            styles.extend(re.findall(r'super\("([^\"]+)"', file.read_text()))
+            styles.extend(re.findall(r'super\("([^\"]+)"', file.read_text(encoding="utf-8")))
         for kind, identifiers in [("effect", [e.lower() for e in effects]), ("style", styles)]:
             for name in identifiers:
                 assert re.search(r"[\u4e00-\u9fff]", translations[kind + "." + name]), name
